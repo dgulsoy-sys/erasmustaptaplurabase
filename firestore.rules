@@ -1,0 +1,234 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---------------------------------------------------------
+    // Global Hardened Helpers
+    // ---------------------------------------------------------
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedAdminEmail() {
+      return isSignedIn()
+        && request.auth.token.email_verified == true
+        && request.auth.token.email == 'gulsoydaglar@gmail.com';
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        isVerifiedAdminEmail()
+        || exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isOptionalBoundedString(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isSafeImageUrl(url) {
+      return url is string
+        && url.size() <= 600
+        && (
+          url.size() == 0
+          || url.matches('^https://.*')
+          || url.matches('^/src/assets/images/.*')
+        );
+    }
+
+    // ---------------------------------------------------------
+    // Validation Blueprints (No existing() or diff() inside!)
+    // ---------------------------------------------------------
+    function isValidProject(data) {
+      return data.keys().hasAll([
+          'title', 'summary', 'category', 'programCode', 'year',
+          'imageUrl', 'featured', 'sortOrder', 'authorId',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'title', 'titleEn', 'summary', 'summaryEn', 'category',
+          'programCode', 'year', 'imageUrl', 'featured', 'sortOrder',
+          'i18nKey', 'authorId', 'createdAt', 'updatedAt'
+        ])
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 200
+        && isOptionalBoundedString(data, 'titleEn', 200)
+        && data.summary is string && data.summary.size() >= 10 && data.summary.size() <= 1500
+        && isOptionalBoundedString(data, 'summaryEn', 1500)
+        && data.category in ['digital', 'wellbeing', 'drama', 'mobility']
+        && data.programCode is string && data.programCode.size() <= 40
+        && data.year is string && data.year.size() <= 24
+        && isSafeImageUrl(data.imageUrl)
+        && data.featured is bool
+        && data.sortOrder is int && data.sortOrder >= 0 && data.sortOrder <= 999
+        && isOptionalBoundedString(data, 'i18nKey', 60)
+        && data.authorId is string && data.authorId.size() >= 1 && data.authorId.size() <= 128
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAnnouncement(data) {
+      return data.keys().hasAll([
+          'title', 'body', 'category', 'publishDate', 'pinned',
+          'authorId', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'title', 'titleEn', 'body', 'bodyEn', 'category',
+          'publishDate', 'deadline', 'pinned', 'i18nKey',
+          'authorId', 'createdAt', 'updatedAt'
+        ])
+        && data.title is string && data.title.size() >= 3 && data.title.size() <= 200
+        && isOptionalBoundedString(data, 'titleEn', 200)
+        && data.body is string && data.body.size() >= 10 && data.body.size() <= 2500
+        && isOptionalBoundedString(data, 'bodyEn', 2500)
+        && data.category in ['exam', 'mobility', 'result', 'general']
+        && data.publishDate is string && data.publishDate.size() >= 4 && data.publishDate.size() <= 40
+        && isOptionalBoundedString(data, 'deadline', 40)
+        && data.pinned is bool
+        && isOptionalBoundedString(data, 'i18nKey', 60)
+        && data.authorId is string && data.authorId.size() >= 1 && data.authorId.size() <= 128
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPartnershipInquiry(data) {
+      return data.keys().hasAll([
+          'institutionName', 'country', 'oidCode', 'projectType',
+          'contactEmail', 'message', 'language', 'status',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'institutionName', 'country', 'oidCode', 'projectType',
+          'contactEmail', 'message', 'language', 'status',
+          'createdAt', 'updatedAt'
+        ])
+        && data.institutionName is string && data.institutionName.size() >= 2 && data.institutionName.size() <= 200
+        && data.country is string && data.country.size() >= 2 && data.country.size() <= 100
+        && data.oidCode is string && data.oidCode.size() <= 20 && data.oidCode.matches('^[A-Za-z0-9\\-]*$')
+        && data.projectType in ['KA122', 'KA210', 'KA220', 'KA121', 'eTwinning', 'Other']
+        && data.contactEmail is string && data.contactEmail.size() >= 5 && data.contactEmail.size() <= 160
+        && data.contactEmail.matches('^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$')
+        && data.message is string && data.message.size() >= 10 && data.message.size() <= 2000
+        && data.language in ['tr', 'en', 'de', 'fr', 'es', 'it', 'pl']
+        && data.status in ['new', 'reviewed', 'accepted', 'archived']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // ---------------------------------------------------------
+    // Public Catalog: Projects
+    // ---------------------------------------------------------
+    match /projects/{projectId} {
+      allow get: if isValidId(projectId);
+      allow list: if true;
+
+      allow create: if isSignedIn()
+        && isValidId(projectId)
+        && isValidProject(incoming())
+        && incoming().authorId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAdmin();
+
+      allow update: if isSignedIn()
+        && isValidId(projectId)
+        && isValidProject(incoming())
+        && incoming().authorId == existing().authorId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && isAdmin()
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'titleEn', 'summary', 'summaryEn', 'category',
+          'programCode', 'year', 'imageUrl', 'featured', 'sortOrder',
+          'i18nKey', 'updatedAt'
+        ]);
+
+      allow delete: if isSignedIn() && isValidId(projectId) && isAdmin();
+    }
+
+    // ---------------------------------------------------------
+    // Public Catalog: Announcements
+    // ---------------------------------------------------------
+    match /announcements/{announcementId} {
+      allow get: if isValidId(announcementId);
+      allow list: if true;
+
+      allow create: if isSignedIn()
+        && isValidId(announcementId)
+        && isValidAnnouncement(incoming())
+        && incoming().authorId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAdmin();
+
+      allow update: if isSignedIn()
+        && isValidId(announcementId)
+        && isValidAnnouncement(incoming())
+        && incoming().authorId == existing().authorId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && isAdmin()
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'titleEn', 'body', 'bodyEn', 'category',
+          'publishDate', 'deadline', 'pinned', 'i18nKey', 'updatedAt'
+        ]);
+
+      allow delete: if isSignedIn() && isValidId(announcementId) && isAdmin();
+    }
+
+    // ---------------------------------------------------------
+    // PII-Isolated Collection: Partnership Inquiries
+    // ---------------------------------------------------------
+    match /partnerships/{inquiryId} {
+      // Strictly isolated PII: only verified admins can read or list
+      allow get: if isSignedIn() && isValidId(inquiryId) && isAdmin();
+      allow list: if isSignedIn() && isAdmin();
+
+      // Public schools may submit a strictly validated new inquiry
+      allow create: if isValidId(inquiryId)
+        && isValidPartnershipInquiry(incoming())
+        && incoming().status == 'new'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      // Only verified admins can triage status
+      allow update: if isSignedIn()
+        && isValidId(inquiryId)
+        && isValidPartnershipInquiry(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().institutionName == existing().institutionName
+        && incoming().contactEmail == existing().contactEmail
+        && incoming().updatedAt == request.time
+        && isAdmin()
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+
+      allow delete: if isSignedIn() && isValidId(inquiryId) && isAdmin();
+    }
+
+    // ---------------------------------------------------------
+    // Server-Managed Admin Allowlist
+    // ---------------------------------------------------------
+    match /admins/{uid} {
+      allow get: if isSignedIn() && isValidId(uid) && request.auth.uid == uid;
+      allow list: if false;
+      allow create, update, delete: if false;
+    }
+  }
+}
